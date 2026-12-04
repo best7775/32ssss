@@ -1,0 +1,156 @@
+name: Build Linux & Initramfs for T113-S3 (awboot SD + USB1 + Flash Backup)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+env:
+  ARCH: arm
+  CROSS_COMPILE: arm-linux-gnueabihf-
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libncurses-dev \
+            gcc-arm-linux-gnueabihf u-boot-tools device-tree-compiler \
+            cpio unzip rsync wget git python3
+
+      - name: Checkout Mainline Linux Kernel (6.6 LTS)
+        uses: actions/checkout@v4
+        with:
+          repository: torvalds/linux
+          ref: v6.6
+          depth: 1
+          path: linux
+
+      - name: Checkout Buildroot (2024.02 LTS)
+        uses: actions/checkout@v4
+        with:
+          repository: buildroot/buildroot
+          ref: 2024.02.8
+          depth: 1
+          path: buildroot
+
+      - name: Build Minimal Initramfs with Buildroot
+        working-directory: buildroot
+        run: |
+          cat << 'EOF' > t113_min_defconfig
+          BR2_arm=y
+          BR2_cortex_a7=y
+          BR2_ARM_FPU_NEON_VFPV4=y
+          BR2_TOOLCHAIN_EXTERNAL=y
+          BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
+          BR2_TOOLCHAIN_EXTERNAL_PATH="/usr"
+          BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-linux-gnueabihf"
+          BR2_TOOLCHAIN_EXTERNAL_GCC_13=y
+          BR2_TOOLCHAIN_EXTERNAL_HEADERS_6_6=y
+          BR2_TOOLCHAIN_EXTERNAL_CUSTOM_GLIBC=y
+          BR2_TOOLCHAIN_EXTERNAL_CXX=y
+          BR2_TARGET_GENERIC_HOSTNAME="t113-backup"
+          BR2_TARGET_GENERIC_ISSUE="Welcome to T113-S3 Recovery & Backup System"
+          BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+          BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
+          BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y
+          BR2_PACKAGE_BUSYBOX=y
+          BR2_PACKAGE_MTD=y
+          BR2_PACKAGE_MTD_NANDDUMP=y
+          BR2_PACKAGE_USBUTILS=y
+          BR2_TARGET_ROOTFS_CPIO=y
+          BR2_TARGET_ROOTFS_CPIO_GZIP=y
+          # BR2_TARGET_ROOTFS_TAR is not set
+          EOF
+          make BR2_DEFCONFIG=t113_min_defconfig defconfig
+          make -j$(nproc)
+
+      - name: Patch T113-S3 Device Tree (Enable USB1 + GL850G + SPI NAND/NOR + eMMC)
+        working-directory: linux
+        run: |
+          DTS_FILE="arch/arm/boot/dts/allwinner/sun8i-t113s-mangopi-mq-r-t113.dts"
+          cp "$DTS_FILE" "arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dts"
+          
+          cat << 'EOF' >> arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dts
+
+          /* === Custom Overrides for USB1 (GL850G) & Onboard Storage Backup === */
+          &usbphy {
+              status = "okay";
+          };
+
+          &ehci1 {
+              status = "okay";
+          };
+
+          &ohci1 {
+              status = "okay";
+          };
+
+          /* Enable SPI0 for SPI NAND / SPI NOR Flash Backup */
+          &spi0 {
+              pinctrl-names = "default";
+              pinctrl-0 = <&spi0_pins>;
+              status = "okay";
+
+              flash@0 {
+                  compatible = "spi-nand";
+                  reg = <0>;
+                  spi-max-frequency = <50000000>;
+              };
+          };
+
+          /* Enable SDC2 for eMMC Backup (if board uses eMMC instead of SPI Flash) */
+          &mmc2 {
+              pinctrl-names = "default";
+              pinctrl-0 = <&mmc2_pins>;
+              bus-width = <4>;
+              non-removable;
+              cap-mmc-hw-reset;
+              status = "okay";
+          };
+          EOF
+
+          sed -i 's/sun8i-t113s-mangopi-mq-r-t113.dtb/sun8i-t113s-mangopi-mq-r-t113.dtb sun8i-t113s-custom.dtb/' \
+            arch/arm/boot/dts/allwinner/Makefile
+
+      - name: Configure and Build Linux Kernel (with embedded Initramfs)
+        working-directory: linux
+        run: |
+          make sunxi_defconfig
+          ./scripts/config --enable BLK_DEV_INITRD
+          ./scripts/config --set-str INITRAMFS_SOURCE "../buildroot/output/images/rootfs.cpio.gz"
+          ./scripts/config --enable USB_EHCI_HCD
+          ./scripts/config --enable USB_EHCI_HCD_PLATFORM
+          ./scripts/config --enable USB_OHCI_HCD
+          ./scripts/config --enable USB_OHCI_HCD_PLATFORM
+          ./scripts/config --enable USB_STORAGE
+          ./scripts/config --enable USB_UAS
+          ./scripts/config --enable MTD
+          ./scripts/config --enable MTD_SPI_NAND
+          ./scripts/config --enable MTD_SPI_NOR
+          ./scripts/config --enable VFAT_FS
+          ./scripts/config --enable EXFAT_FS
+          ./scripts/config --enable NLS_CODEPAGE_437
+          ./scripts/config --enable NLS_ISO8859_1
+          ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 root=/dev/ram0 rw"
+          ./scripts/config --enable CMDLINE_FORCE
+          make olddefconfig
+          make -j$(nproc) zImage dtbs
+
+      - name: Package Output Artifacts
+        run: |
+          mkdir -p output
+          cp linux/arch/arm/boot/zImage output/zImage
+          cp linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb output/sun8i-t113s.dtb
+          ls -lh output/
+
+      - name: Upload Kernel & DTB Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: t113s3-linux-usb-backup-bundle
+          path: output/*
+          if-no-files-found: error
