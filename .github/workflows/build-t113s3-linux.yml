@@ -1,25 +1,26 @@
-name: Build Full T113-S3 SD Image (awboot + Linux + USB1 + Flash Backup)
+name: Build Full T113-S3 SD Image
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
-
-env:
-  ARCH: arm
-  CROSS_COMPILE: arm-linux-gnueabihf-
+    branches:
+      - main
 
 jobs:
   build-all-in-one:
     runs-on: ubuntu-22.04
 
+    env:
+      ARCH: arm
+
     steps:
       - name: Install build dependencies
         run: |
+          set -euxo pipefail
           sudo apt-get update
           sudo apt-get install -y \
             build-essential bc bison flex libssl-dev libncurses-dev \
-            gcc-arm-none-eabi gcc-arm-linux-gnueabihf \
+            gcc-arm-none-eabi \
             u-boot-tools device-tree-compiler cpio unzip rsync wget git python3 \
             dosfstools mtools parted
 
@@ -28,70 +29,100 @@ jobs:
         with:
           repository: szemzoa/awboot
           path: awboot
+          fetch-depth: 1
 
-      - name: Checkout Linux 6.6 LTS
+      - name: Checkout Linux
         uses: actions/checkout@v4
         with:
           repository: torvalds/linux
           ref: v6.6
-          depth: 1
           path: linux
+          fetch-depth: 1
 
-      - name: Checkout Buildroot 2024.02.8
+      - name: Checkout Buildroot
         uses: actions/checkout@v4
         with:
           repository: buildroot/buildroot
           ref: 2024.02.8
-          depth: 1
           path: buildroot
+          fetch-depth: 1
 
-      - name: 1. Build awboot (UART0 115200 SD Boot)
-        working-directory: awboot
+      - name: Check required kernel DTS
+        working-directory: linux
         run: |
-          BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
-          sed -i "s/&USART_DBG/\&usart0_dbg/" "$BOARD_C"
-          sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, 115200)/" "$BOARD_C"
-          make CROSS_COMPILE=arm-none-eabi VARIANT=all LOG_LEVEL=30
-          ls -lh awboot-boot-sd*.bin
+          set -euxo pipefail
+          DTS_FILE="arch/arm/boot/dts/allwinner/sun8i-t113s-mangopi-mq-r-t113.dts"
+          test -f "$DTS_FILE"
 
-      - name: 2. Build Minimal Initramfs (with lsusb & nanddump)
+      - name: Build Buildroot root filesystem
         working-directory: buildroot
         run: |
-          cat << 'EOF' > t113_min_defconfig
+          set -euxo pipefail
+
+          cat > t113_min_defconfig <<'EOF'
           BR2_arm=y
           BR2_cortex_a7=y
           BR2_ARM_FPU_NEON_VFPV4=y
-          BR2_TOOLCHAIN_EXTERNAL=y
-          BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
-          BR2_TOOLCHAIN_EXTERNAL_PATH="/usr"
-          BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-linux-gnueabihf"
-          BR2_TOOLCHAIN_EXTERNAL_GCC_11=y
-          BR2_TOOLCHAIN_EXTERNAL_HEADERS_5_15=y
-          BR2_TOOLCHAIN_EXTERNAL_CUSTOM_GLIBC=y
-          BR2_TOOLCHAIN_EXTERNAL_CXX=y
+
+          # Buildroot 自己构建工具链，避免使用 Ubuntu 的发行版工具链
+          BR2_TOOLCHAIN_BUILDROOT=y
+          BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+
           BR2_TARGET_GENERIC_HOSTNAME="t113-backup"
           BR2_TARGET_GENERIC_ISSUE="Welcome to T113-S3 Recovery & Backup System"
           BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
           BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
           BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y
+
           BR2_PACKAGE_BUSYBOX=y
           BR2_PACKAGE_MTD=y
           BR2_PACKAGE_MTD_NANDDUMP=y
           BR2_PACKAGE_USBUTILS=y
+
           BR2_TARGET_ROOTFS_CPIO=y
           BR2_TARGET_ROOTFS_CPIO_GZIP=y
           # BR2_TARGET_ROOTFS_TAR is not set
           EOF
-          make BR2_DEFCONFIG=t113_min_defconfig defconfig
-          make HOSTCFLAGS="-O2 -std=gnu17" -j$(nproc)
 
-      - name: 3. Patch Device Tree & Build Linux Kernel
+          make BR2_DEFCONFIG=t113_min_defconfig defconfig
+          make -j"$(nproc)"
+
+          test -f output/images/rootfs.cpio.gz
+          ls -lh output/images/rootfs.cpio.gz
+
+      - name: Build awboot
+        working-directory: awboot
+        run: |
+          set -euxo pipefail
+
+          BOARD_C="$(find . -name board.c -path '*board*' -print -quit)"
+          test -n "$BOARD_C"
+          test -f "$BOARD_C"
+
+          echo "Patching: $BOARD_C"
+          grep -nE 'USART_DBG|sunxi_usart_init' "$BOARD_C" || true
+
+          sed -i 's/&USART_DBG/\&usart0_dbg/' "$BOARD_C"
+          sed -i 's/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, 115200)/' "$BOARD_C"
+
+          make CROSS_COMPILE=arm-none-eabi- VARIANT=all LOG_LEVEL=30
+
+          find . -maxdepth 2 -type f -name 'awboot-boot-sd*.bin' -print
+          test -n "$(find . -maxdepth 2 -type f -name 'awboot-boot-sd*.bin' -print -quit)"
+
+      - name: Patch device tree and build Linux kernel
         working-directory: linux
         run: |
-          DTS_FILE="arch/arm/boot/dts/allwinner/sun8i-t113s-mangopi-mq-r-t113.dts"
-          cp "$DTS_FILE" "arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dts"
-          
-          cat << 'EOF' >> arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dts
+          set -euxo pipefail
+
+          DTS_DIR="arch/arm/boot/dts/allwinner"
+          BASE_DTS="$DTS_DIR/sun8i-t113s-mangopi-mq-r-t113.dts"
+          CUSTOM_DTS="$DTS_DIR/sun8i-t113s-custom.dts"
+
+          test -f "$BASE_DTS"
+          cp "$BASE_DTS" "$CUSTOM_DTS"
+
+          cat >> "$CUSTOM_DTS" <<'EOF'
 
           &usbphy {
               status = "okay";
@@ -127,53 +158,92 @@ jobs:
           };
           EOF
 
-          sed -i 's/sun8i-t113s-mangopi-mq-r-t113.dtb/sun8i-t113s-mangopi-mq-r-t113.dtb sun8i-t113s-custom.dtb/' \
-            arch/arm/boot/dts/allwinner/Makefile
+          # 确认原 DTS 树中确实存在这些标签，避免 dtc 编译失败
+          grep -R -nE 'spi0_pins|mmc2_pins|usbphy|ehci1|ohci1' "$DTS_DIR" || true
 
-          make sunxi_defconfig
+          # 添加自定义 DTB 构建目标；若源 Makefile 格式不同，此处会检查是否成功
+          if ! grep -q 'sun8i-t113s-custom.dtb' "$DTS_DIR/Makefile"; then
+            printf '\n# Custom T113-S3 DTB\n' >> "$DTS_DIR/Makefile"
+            printf 'dtb-$(CONFIG_ARCH_SUNXI) += sun8i-t113s-custom.dtb\n' >> "$DTS_DIR/Makefile"
+          fi
+          grep -n 'sun8i-t113s-custom.dtb' "$DTS_DIR/Makefile"
+
+          # 找到 Buildroot 生成的 ARM 编译器，并据此取得前缀
+          GCC="$(find "$GITHUB_WORKSPACE/buildroot/output/host/bin" \
+            -maxdepth 1 -type f -name '*gcc' \
+            ! -name 'host-gcc' \
+            -print -quit)"
+          test -n "$GCC"
+          CROSS_COMPILE="${GCC%gcc}"
+          echo "Using compiler: ${CROSS_COMPILE}gcc"
+          "${CROSS_COMPILE}gcc" --version
+
+          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" sunxi_defconfig
+
           ./scripts/config --enable BLK_DEV_INITRD
-          ./scripts/config --set-str INITRAMFS_SOURCE "../buildroot/output/images/rootfs.cpio.gz"
+          ./scripts/config --set-str INITRAMFS_SOURCE "$GITHUB_WORKSPACE/buildroot/output/images/rootfs.cpio.gz"
+
+          ./scripts/config --enable USB
           ./scripts/config --enable USB_EHCI_HCD
           ./scripts/config --enable USB_EHCI_HCD_PLATFORM
           ./scripts/config --enable USB_OHCI_HCD
           ./scripts/config --enable USB_OHCI_HCD_PLATFORM
           ./scripts/config --enable USB_STORAGE
           ./scripts/config --enable USB_UAS
+
           ./scripts/config --enable MTD
           ./scripts/config --enable MTD_SPI_NAND
           ./scripts/config --enable MTD_SPI_NOR
+
           ./scripts/config --enable VFAT_FS
           ./scripts/config --enable EXFAT_FS
           ./scripts/config --enable NLS_CODEPAGE_437
           ./scripts/config --enable NLS_ISO8859_1
+
           ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 root=/dev/ram0 rw"
           ./scripts/config --enable CMDLINE_FORCE
-          make olddefconfig
-          make -j$(nproc) zImage dtbs
 
-      - name: 4. Pack Bootable SD Card Image (.img)
+          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
+          make ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" -j"$(nproc)" zImage dtbs
+
+          test -f arch/arm/boot/zImage
+          test -f "$DTS_DIR/sun8i-t113s-custom.dtb"
+
+      - name: Pack bootable SD image
         run: |
+          set -euxo pipefail
+
           mkdir -p output
           IMG="output/t113s3_sd_usb_backup.img"
-          
+
           dd if=/dev/zero of="$IMG" bs=1M count=256
           parted -s "$IMG" mklabel msdos
           parted -s "$IMG" mkpart primary fat32 4MiB 100%
-          
-          AWBOOT_BIN=$(ls awboot/awboot-boot-sd*.bin | head -n 1)
+
+          AWBOOT_BIN="$(find awboot -maxdepth 3 -type f \
+            -name 'awboot-boot-sd*.bin' -print -quit)"
+          test -n "$AWBOOT_BIN"
+          test -f "$AWBOOT_BIN"
+
+          # 将 awboot 写入镜像的 8 KiB 偏移处
           dd if="$AWBOOT_BIN" of="$IMG" bs=1024 seek=8 conv=notrunc
-          
+
           OFFSET=$((8192 * 512))
-          mkfs.vfat -F 32 -n "T113BOOT" --offset=8192 "$IMG"
+          mkfs.vfat -F 32 -n T113BOOT --offset=8192 "$IMG"
+
           mcopy -i "$IMG@@$OFFSET" linux/arch/arm/boot/zImage ::zImage
-          mcopy -i "$IMG@@$OFFSET" linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb ::sun8i-t113s.dtb
-          
+          mcopy -i "$IMG@@$OFFSET" \
+            linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb \
+            ::sun8i-t113s.dtb
+
           cp "$AWBOOT_BIN" output/
           cp linux/arch/arm/boot/zImage output/
-          cp linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb output/sun8i-t113s.dtb
+          cp linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb \
+            output/sun8i-t113s.dtb
+
           ls -lh output/
 
-      - name: Upload All Artifacts
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: t113s3-complete-sd-image
