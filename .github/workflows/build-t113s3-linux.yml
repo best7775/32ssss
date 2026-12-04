@@ -23,11 +23,27 @@ jobs:
             u-boot-tools device-tree-compiler cpio unzip rsync wget git python3 \
             dosfstools mtools parted
 
-      - name: Checkout awboot, Linux 6.6 LTS & Buildroot
-        run: |
-          git clone --depth 1 https://github.com awboot
-          git clone --depth 1 --branch v6.6 https://github.com linux
-          git clone --depth 1 --branch 2024.02.8 https://github.com buildroot
+      - name: Checkout awboot
+        uses: actions/checkout@v4
+        with:
+          repository: szemzoa/awboot
+          path: awboot
+
+      - name: Checkout Linux 6.6 LTS
+        uses: actions/checkout@v4
+        with:
+          repository: torvalds/linux
+          ref: v6.6
+          depth: 1
+          path: linux
+
+      - name: Checkout Buildroot 2024.02.8
+        uses: actions/checkout@v4
+        with:
+          repository: buildroot/buildroot
+          ref: 2024.02.8
+          depth: 1
+          path: buildroot
 
       - name: 1. Build awboot (UART0 115200 SD Boot)
         working-directory: awboot
