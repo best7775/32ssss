@@ -16,7 +16,7 @@ defaults:
 jobs:
   build-all-in-one:
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     steps:
       - name: Install build dependencies
@@ -50,6 +50,18 @@ jobs:
           fetch-depth: 1
           path: buildroot
 
+      - name: Cache Buildroot downloads and build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            buildroot/dl
+            buildroot/output/host
+            buildroot/output/build
+            buildroot/output/staging
+          key: buildroot-2024.02.8-t113-${{ hashFiles('buildroot/package/**') }}
+          restore-keys: |
+            buildroot-2024.02.8-t113-
+
       - name: 1. Build awboot (UART0 115200 SD Boot)
         working-directory: awboot
         run: |
@@ -67,14 +79,9 @@ jobs:
           BR2_arm=y
           BR2_cortex_a7=y
           BR2_ARM_FPU_NEON_VFPV4=y
-          BR2_TOOLCHAIN_EXTERNAL=y
-          BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
-          BR2_TOOLCHAIN_EXTERNAL_PATH="/usr"
-          BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-linux-gnueabihf"
-          BR2_TOOLCHAIN_EXTERNAL_GCC_11=y
-          BR2_TOOLCHAIN_EXTERNAL_HEADERS_5_15=y
-          BR2_TOOLCHAIN_EXTERNAL_CUSTOM_GLIBC=y
-          BR2_TOOLCHAIN_EXTERNAL_CXX=y
+          BR2_TOOLCHAIN_BUILDROOT=y
+          BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+          BR2_TOOLCHAIN_BUILDROOT_CXX=y
           BR2_TARGET_GENERIC_HOSTNAME="t113-backup"
           BR2_TARGET_GENERIC_ISSUE="Welcome to T113-S3 Recovery & Backup System"
           BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
@@ -184,7 +191,7 @@ jobs:
           # awboot 写入 8 KiB 偏移处（sunxi SD 启动要求）
           dd if="$AWBOOT_BIN" of="$IMG" bs=1024 seek=8 conv=notrunc status=none
 
-          # 单独生成 FAT 分区镜像，再写入 4 MiB 偏移处，避免依赖 mkfs.vfat --offset
+          # 单独生成 FAT 分区镜像，再写入 4 MiB 偏移处
           dd if=/dev/zero of="$PART" bs=1M count=252 status=none
           mkfs.vfat -F 32 -n "T113BOOT" "$PART"
           mcopy -i "$PART" "$ZIMAGE" ::zImage
