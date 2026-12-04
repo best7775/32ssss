@@ -51,7 +51,7 @@ jobs:
           BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
           sed -i "s/&USART_DBG/\&usart0_dbg/" "$BOARD_C"
           sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, 115200)/" "$BOARD_C"
-          make VARIANT=all LOG_LEVEL=30
+          make CROSS_COMPILE=arm-none-eabi VARIANT=all LOG_LEVEL=30
           ls -lh awboot-boot-sd*.bin
 
       - name: 2. Build Minimal Initramfs (with lsusb & nanddump)
