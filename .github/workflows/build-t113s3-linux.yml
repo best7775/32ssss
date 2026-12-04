@@ -58,7 +58,7 @@ jobs:
             buildroot/output/host
             buildroot/output/build
             buildroot/output/staging
-          key: buildroot-2024.02.8-t113-${{ hashFiles('buildroot/package/**') }}
+          key: buildroot-2024.02.8-t113-${{ hashFiles('buildroot/Makefile') }}
           restore-keys: |
             buildroot-2024.02.8-t113-
 
