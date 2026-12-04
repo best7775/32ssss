@@ -1,4 +1,4 @@
-name: Build Linux & Initramfs for T113-S3 (awboot SD + USB1 + Flash Backup)
+name: Build Full T113-S3 SD Image (awboot + Linux + USB1 + Flash Backup)
 
 on:
   workflow_dispatch:
@@ -10,8 +10,8 @@ env:
   CROSS_COMPILE: arm-linux-gnueabihf-
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  build-all-in-one:
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Install build dependencies
@@ -19,26 +19,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential bc bison flex libssl-dev libncurses-dev \
-            gcc-arm-linux-gnueabihf u-boot-tools device-tree-compiler \
-            cpio unzip rsync wget git python3
+            gcc-arm-none-eabi gcc-arm-linux-gnueabihf \
+            u-boot-tools device-tree-compiler cpio unzip rsync wget git python3 \
+            dosfstools mtools parted
 
-      - name: Checkout Mainline Linux Kernel (6.6 LTS)
-        uses: actions/checkout@v4
-        with:
-          repository: torvalds/linux
-          ref: v6.6
-          depth: 1
-          path: linux
+      - name: Checkout awboot, Linux 6.6 LTS & Buildroot
+        run: |
+          git clone --depth 1 https://github.com awboot
+          git clone --depth 1 --branch v6.6 https://github.com linux
+          git clone --depth 1 --branch 2024.02.8 https://github.com buildroot
 
-      - name: Checkout Buildroot (2024.02 LTS)
-        uses: actions/checkout@v4
-        with:
-          repository: buildroot/buildroot
-          ref: 2024.02.8
-          depth: 1
-          path: buildroot
+      - name: 1. Build awboot (UART0 115200 SD Boot)
+        working-directory: awboot
+        run: |
+          BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
+          sed -i "s/&USART_DBG/\&usart0_dbg/" "$BOARD_C"
+          sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, 115200)/" "$BOARD_C"
+          make VARIANT=all LOG_LEVEL=30
+          ls -lh awboot-boot-sd*.bin
 
-      - name: Build Minimal Initramfs with Buildroot
+      - name: 2. Build Minimal Initramfs (with lsusb & nanddump)
         working-directory: buildroot
         run: |
           cat << 'EOF' > t113_min_defconfig
@@ -49,8 +49,8 @@ jobs:
           BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
           BR2_TOOLCHAIN_EXTERNAL_PATH="/usr"
           BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-linux-gnueabihf"
-          BR2_TOOLCHAIN_EXTERNAL_GCC_13=y
-          BR2_TOOLCHAIN_EXTERNAL_HEADERS_6_6=y
+          BR2_TOOLCHAIN_EXTERNAL_GCC_11=y
+          BR2_TOOLCHAIN_EXTERNAL_HEADERS_5_15=y
           BR2_TOOLCHAIN_EXTERNAL_CUSTOM_GLIBC=y
           BR2_TOOLCHAIN_EXTERNAL_CXX=y
           BR2_TARGET_GENERIC_HOSTNAME="t113-backup"
@@ -67,9 +67,9 @@ jobs:
           # BR2_TARGET_ROOTFS_TAR is not set
           EOF
           make BR2_DEFCONFIG=t113_min_defconfig defconfig
-          make -j$(nproc)
+          make HOSTCFLAGS="-O2 -std=gnu17" -j$(nproc)
 
-      - name: Patch T113-S3 Device Tree (Enable USB1 + GL850G + SPI NAND/NOR + eMMC)
+      - name: 3. Patch Device Tree & Build Linux Kernel
         working-directory: linux
         run: |
           DTS_FILE="arch/arm/boot/dts/allwinner/sun8i-t113s-mangopi-mq-r-t113.dts"
@@ -77,7 +77,6 @@ jobs:
           
           cat << 'EOF' >> arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dts
 
-          /* === Custom Overrides for USB1 (GL850G) & Onboard Storage Backup === */
           &usbphy {
               status = "okay";
           };
@@ -90,7 +89,6 @@ jobs:
               status = "okay";
           };
 
-          /* Enable SPI0 for SPI NAND / SPI NOR Flash Backup */
           &spi0 {
               pinctrl-names = "default";
               pinctrl-0 = <&spi0_pins>;
@@ -103,7 +101,6 @@ jobs:
               };
           };
 
-          /* Enable SDC2 for eMMC Backup (if board uses eMMC instead of SPI Flash) */
           &mmc2 {
               pinctrl-names = "default";
               pinctrl-0 = <&mmc2_pins>;
@@ -117,9 +114,6 @@ jobs:
           sed -i 's/sun8i-t113s-mangopi-mq-r-t113.dtb/sun8i-t113s-mangopi-mq-r-t113.dtb sun8i-t113s-custom.dtb/' \
             arch/arm/boot/dts/allwinner/Makefile
 
-      - name: Configure and Build Linux Kernel (with embedded Initramfs)
-        working-directory: linux
-        run: |
           make sunxi_defconfig
           ./scripts/config --enable BLK_DEV_INITRD
           ./scripts/config --set-str INITRAMFS_SOURCE "../buildroot/output/images/rootfs.cpio.gz"
@@ -141,16 +135,31 @@ jobs:
           make olddefconfig
           make -j$(nproc) zImage dtbs
 
-      - name: Package Output Artifacts
+      - name: 4. Pack Bootable SD Card Image (.img)
         run: |
           mkdir -p output
-          cp linux/arch/arm/boot/zImage output/zImage
+          IMG="output/t113s3_sd_usb_backup.img"
+          
+          dd if=/dev/zero of="$IMG" bs=1M count=256
+          parted -s "$IMG" mklabel msdos
+          parted -s "$IMG" mkpart primary fat32 4MiB 100%
+          
+          AWBOOT_BIN=$(ls awboot/awboot-boot-sd*.bin | head -n 1)
+          dd if="$AWBOOT_BIN" of="$IMG" bs=1024 seek=8 conv=notrunc
+          
+          OFFSET=$((8192 * 512))
+          mkfs.vfat -F 32 -n "T113BOOT" --offset=8192 "$IMG"
+          mcopy -i "$IMG@@$OFFSET" linux/arch/arm/boot/zImage ::zImage
+          mcopy -i "$IMG@@$OFFSET" linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb ::sun8i-t113s.dtb
+          
+          cp "$AWBOOT_BIN" output/
+          cp linux/arch/arm/boot/zImage output/
           cp linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb output/sun8i-t113s.dtb
           ls -lh output/
 
-      - name: Upload Kernel & DTB Artifacts
+      - name: Upload All Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: t113s3-linux-usb-backup-bundle
+          name: t113s3-complete-sd-image
           path: output/*
           if-no-files-found: error
