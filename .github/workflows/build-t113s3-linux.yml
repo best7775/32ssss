@@ -50,17 +50,13 @@ jobs:
           fetch-depth: 1
           path: buildroot
 
-      - name: Cache Buildroot downloads and build outputs
+      - name: Cache Buildroot downloads only
         uses: actions/cache@v4
         with:
-          path: |
-            buildroot/dl
-            buildroot/output/host
-            buildroot/output/build
-            buildroot/output/staging
-          key: buildroot-2024.02.8-t113-${{ hashFiles('buildroot/Makefile') }}
+          path: buildroot/dl
+          key: buildroot-dl-2024.02.8-${{ hashFiles('buildroot/Makefile') }}
           restore-keys: |
-            buildroot-2024.02.8-t113-
+            buildroot-dl-2024.02.8-
 
       - name: 1. Build awboot (UART0 115200 SD Boot)
         working-directory: awboot
@@ -100,8 +96,10 @@ jobs:
           BR2_TARGET_ROOTFS_CPIO_GZIP=y
           # BR2_TARGET_ROOTFS_TAR is not set
           EOF
+          rm -rf output
           make BR2_DEFCONFIG=t113_min_defconfig defconfig
           make HOSTCFLAGS="-O2 -std=gnu17" -j"$(nproc)"
+          test -f output/target/etc/hosts
           test -f output/images/rootfs.cpio.gz
 
       - name: 3. Patch Device Tree & Build Linux Kernel
