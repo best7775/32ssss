@@ -1,9 +1,12 @@
-name: Build Full T113-S3 SD Image (awboot + Linux + USB1 + Flash Backup)
+name: Build T113-S3 SD Image (AWBoot + Linux 6.6 + Buildroot + USB1 + NAND tools)
 
 on:
   workflow_dispatch:
   push:
     branches: [ main ]
+
+permissions:
+  contents: read
 
 env:
   ARCH: arm
@@ -11,221 +14,305 @@ env:
 
 defaults:
   run:
-    shell: bash -euo pipefail {0}
+    shell: bash
 
 jobs:
   build-all-in-one:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
-    continue-on-error: false
 
     steps:
-    - name: Install build dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y \
-          build-essential bc bison flex libssl-dev libncurses-dev \
-          gcc-arm-none-eabi gcc-arm-linux-gnueabihf \
-          u-boot-tools device-tree-compiler cpio unzip rsync wget git python3 \
-          dosfstools mtools parted file gawk patch perl
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libncurses-dev \
+            gcc-arm-none-eabi gcc-arm-linux-gnueabihf \
+            u-boot-tools device-tree-compiler cpio unzip rsync wget git python3 \
+            dosfstools mtools parted file gawk patch perl
 
-    - name: Checkout awboot
-      uses: actions/checkout@v4
-      with:
-        repository: szemzoa/awboot
-        path: awboot
+      - name: Checkout AWBoot
+        uses: actions/checkout@v4
+        with:
+          repository: szemzoa/awboot
+          path: awboot
 
-    - name: Checkout Linux 6.6 LTS
-      uses: actions/checkout@v4
-      with:
-        repository: torvalds/linux
-        ref: v6.6
-        fetch-depth: 1
-        path: linux
+      - name: Checkout Linux 6.6
+        uses: actions/checkout@v4
+        with:
+          repository: torvalds/linux
+          ref: v6.6
+          fetch-depth: 1
+          path: linux
 
-    - name: Checkout Buildroot 2024.02.8
-      uses: actions/checkout@v4
-      with:
-        repository: buildroot/buildroot
-        ref: 2024.02.8
-        fetch-depth: 1
-        path: buildroot
+      - name: Checkout Buildroot 2024.02.8
+        uses: actions/checkout@v4
+        with:
+          repository: buildroot/buildroot
+          ref: 2024.02.8
+          fetch-depth: 1
+          path: buildroot
 
-    - name: Cache Buildroot downloads only
-      uses: actions/cache@v4
-      with:
-        path: buildroot/dl
-        key: buildroot-dl-2024.02.8-${{ hashFiles('buildroot/Makefile') }}
-        restore-keys: |
-          buildroot-dl-2024.02.8-
+      - name: Cache Buildroot downloads
+        uses: actions/cache@v4
+        with:
+          path: buildroot/dl
+          key: buildroot-dl-2024.02.8-${{ hashFiles('buildroot/Makefile') }}
+          restore-keys: |
+            buildroot-dl-2024.02.8-
 
-    - name: 1. Build awboot (UART0 115200 SD Boot)
-      working-directory: awboot
-      run: |
-        BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
-        test -n "$BOARD_C"
-        sed -i "s/&USART_DBG/\&usart0_dbg/" "$BOARD_C"
-        sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, 115200)/" "$BOARD_C"
-        # disable watchdog in awboot to prevent reboot loop
-        sed -i 's/sunxi_wdg_set([^;]*);/\/\* sunxi_wdg_set disabled \*\//' main.c || true
-        make CROSS_COMPILE=arm-none-eabi VARIANT=all LOG_LEVEL=30
-        ls -lh awboot-boot-sd*.bin
+      # AWBoot currently hands Linux a 3-second watchdog window.
+      # Give the in-kernel sunxi watchdog driver time to probe and take over.
+      - name: 1. Configure and build AWBoot
+        working-directory: awboot
+        run: |
+          set -euo pipefail
 
-    - name: 1b. Show DTB name awboot expects
-      working-directory: awboot
-      run: |
-        grep -rn "\.dtb\|CONFIG_DTB_FILENAME\|DTB_FILENAME" . | head -n 30 || true
+          BOARD_C="$(find . -type f -name board.c -print -quit)"
+          test -n "$BOARD_C"
+          grep -q '&USART_DBG' "$BOARD_C"
+          sed -i 's/&USART_DBG/\&usart0_dbg/g' "$BOARD_C"
+          sed -i 's/sunxi_usart_init(\(&[a-zA-Z0-9_]*\), [0-9][0-9]*)/sunxi_usart_init(\1, 115200)/' "$BOARD_C"
 
-    - name: 2. Build Minimal Initramfs (with lsusb & nanddump)
-      working-directory: buildroot
-      run: |
-        cat << 'EOF' > t113_min_defconfig
-        BR2_arm=y
-        BR2_cortex_a7=y
-        BR2_ARM_FPU_NEON_VFPV4=y
-        BR2_TOOLCHAIN_BUILDROOT=y
-        BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
-        BR2_TOOLCHAIN_BUILDROOT_CXX=y
-        BR2_TARGET_GENERIC_HOSTNAME="t113-backup"
-        BR2_TARGET_GENERIC_ISSUE="Welcome to T113-S3 Recovery & Backup System"
-        BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
-        BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
-        BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y
-        BR2_PACKAGE_BUSYBOX=y
-        BR2_PACKAGE_MTD=y
-        BR2_PACKAGE_MTD_NANDDUMP=y
-        BR2_PACKAGE_USBUTILS=y
-        BR2_TARGET_ROOTFS_CPIO=y
-        BR2_TARGET_ROOTFS_CPIO_GZIP=y
-        # BR2_TARGET_ROOTFS_TAR is not set
-        EOF
-        rm -rf output
-        make BR2_DEFCONFIG=t113_min_defconfig defconfig
-        make HOSTCFLAGS="-O2 -std=gnu17" -j"$(nproc)"
-        test -f output/target/etc/hosts
-        test -f output/images/rootfs.cpio.gz
+          grep -q 'sunxi_wdg_set(3);' main.c
+          sed -i 's/sunxi_wdg_set(3);/sunxi_wdg_set(16);/' main.c
 
-    - name: 3. Patch Device Tree & Build Linux Kernel
-      working-directory: linux
-      run: |
-        DTS_DIR="arch/arm/boot/dts/allwinner"
-        DTS_FILE="$DTS_DIR/sun8i-t113s-mangopi-mq-r-t113.dts"
-        CUSTOM_DTS="$DTS_DIR/sun8i-t113s-custom.dts"
-        CUSTOM_DTB="$DTS_DIR/sun8i-t113s-custom.dtb"
-        test -f "$DTS_FILE"
-        cp "$DTS_FILE" "$CUSTOM_DTS"
+          make CROSS_COMPILE=arm-none-eabi- VARIANT=all LOG_LEVEL=30
+          AWBOOT_BIN="$(find . -maxdepth 1 -type f -name 'awboot-boot-sd*.bin' -print -quit)"
+          test -n "$AWBOOT_BIN"
+          ls -lh "$AWBOOT_BIN"
+          grep -n 'sunxi_wdg_set' main.c
 
-        cat << 'EOF' >> "$CUSTOM_DTS"
+      - name: 2. Build minimal Buildroot initramfs
+        working-directory: buildroot
+        run: |
+          set -euo pipefail
 
-        / {
-            memory@40000000 {
-                device_type = "memory";
-                reg = <0x40000000 0x08000000>;
-            };
+          cat > t113_min_defconfig <<'EOF'
+          BR2_arm=y
+          BR2_cortex_a7=y
+          BR2_ARM_FPU_NEON_VFPV4=y
+          BR2_ARM_EABIHF=y
+          BR2_TOOLCHAIN_BUILDROOT=y
+          BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+          BR2_TOOLCHAIN_BUILDROOT_CXX=y
+          BR2_TARGET_GENERIC_HOSTNAME="t113-backup"
+          BR2_TARGET_GENERIC_ISSUE="T113-S3 Recovery and Backup"
+          BR2_INIT_BUSYBOX=y
+          BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+          BR2_TARGET_GENERIC_GETTY=y
+          BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
+          BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y
+          BR2_PACKAGE_BUSYBOX=y
+          BR2_PACKAGE_MTD=y
+          BR2_PACKAGE_MTD_NANDDUMP=y
+          BR2_PACKAGE_USBUTILS=y
+          BR2_TARGET_ROOTFS_CPIO=y
+          EOF
 
-            chosen {
-                stdout-path = "serial0:115200n8";
-                bootargs = "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 keep_bootcon root=/dev/ram0 rw panic=10 loglevel=8 clk_ignore_unused";
-            };
+          rm -rf output
+          make BR2_DEFCONFIG=t113_min_defconfig defconfig
+          make HOSTCFLAGS="-O2 -std=gnu17" -j"$(nproc)"
 
-            aliases {
-                serial0 = &uart0;
-            };
-        };
+          test -s output/images/rootfs.cpio
+          test -x output/target/sbin/init
+          test -x output/target/bin/busybox
+          find output/target -type f \( -name lsusb -o -name nanddump \) -print
+          find output/target -type f -name lsusb | grep -q .
+          find output/target -type f -name nanddump | grep -q .
+          cpio -it < output/images/rootfs.cpio | grep -E '(^|/)sbin/init$|(^|/)bin/busybox$'
 
-        &uart0 {
-            pinctrl-names = "default";
-            pinctrl-0 = <&uart0_pb_pins>;
-            status = "okay";
-        };
+      - name: 3. Patch board DTS and build Linux 6.6
+        working-directory: linux
+        run: |
+          set -euo pipefail
 
-        &usbphy {
-            status = "okay";
-        };
+          DTS_DIR="arch/arm/boot/dts/allwinner"
+          BASE_DTS="$DTS_DIR/sun8i-t113s-mangopi-mq-r-t113.dts"
+          CUSTOM_DTS="$DTS_DIR/sun8i-t113s-custom.dts"
+          CUSTOM_DTB="$DTS_DIR/sun8i-t113s-custom.dtb"
 
-        &ehci1 {
-            status = "okay";
-        };
+          test -s "$BASE_DTS"
+          cp "$BASE_DTS" "$CUSTOM_DTS"
 
-        &ohci1 {
-            status = "okay";
-        };
-        EOF
+          # Do not redefine /memory or /cpus here:
+          # AWBoot patches the detected DRAM size into the DTB before entry.
+          # The SoC DTSI already defines both CPU nodes and their clocks.
+          cat >> "$CUSTOM_DTS" <<'EOF'
 
-        sed -i 's/sun8i-t113s-mangopi-mq-r-t113.dtb/sun8i-t113s-mangopi-mq-r-t113.dtb sun8i-t113s-custom.dtb/' \
-          "$DTS_DIR/Makefile"
-        grep -q "sun8i-t113s-custom.dtb" "$DTS_DIR/Makefile"
+          /* T113-S3 recovery image: UART0, USB host port 1 and watchdog */
+          &uart0 {
+              status = "okay";
+          };
 
-        make sunxi_defconfig
-        ./scripts/config --enable BLK_DEV_INITRD
-        ./scripts/config --set-str INITRAMFS_SOURCE "../buildroot/output/images/rootfs.cpio.gz"
-        ./scripts/config --enable USB_PHY
-        ./scripts/config --enable USB_EHCI_HCD
-        ./scripts/config --enable USB_EHCI_HCD_PLATFORM
-        ./scripts/config --enable USB_OHCI_HCD
-        ./scripts/config --enable USB_OHCI_HCD_PLATFORM
-        ./scripts/config --enable USB_STORAGE
-        ./scripts/config --enable USB_UAS
-        ./scripts/config --enable MTD
-        ./scripts/config --enable MTD_SPI_NAND
-        ./scripts/config --enable MTD_SPI_NOR
-        ./scripts/config --enable VFAT_FS
-        ./scripts/config --enable EXFAT_FS
-        ./scripts/config --enable NLS_CODEPAGE_437
-        ./scripts/config --enable NLS_ISO8859_1
-        ./scripts/config --enable SUNXI_WATCHDOG
-        ./scripts/config --enable SERIAL_8250
-        ./scripts/config --enable SERIAL_8250_CONSOLE
-        ./scripts/config --enable SERIAL_OF_PLATFORM
-        ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 keep_bootcon root=/dev/ram0 rw panic=10 loglevel=8 clk_ignore_unused"
-        ./scripts/config --enable CMDLINE_FORCE
-        make olddefconfig
-        make -j"$(nproc)" zImage dtbs
+          &usbphy {
+              usb1_vbus-supply = <&reg_vcc5v>;
+              status = "okay";
+          };
 
-        dtc -I dtb -O dtb -p 4096 -o "$CUSTOM_DTB.tmp" "$CUSTOM_DTB"
-        mv "$CUSTOM_DTB.tmp" "$CUSTOM_DTB"
+          &ehci1 {
+              status = "okay";
+          };
 
-        test -f arch/arm/boot/zImage
-        test -f "$CUSTOM_DTB"
+          &ohci1 {
+              status = "okay";
+          };
 
-        echo "=== memory + uart0 check ==="
-        fdtdump "$CUSTOM_DTB" | grep -A5 -E "memory@|uart0|stdout-path" || true
-        ls -l "$CUSTOM_DTB"
+          /* AWBoot starts the hardware WDT before jumping to Linux.
+           * Enable the Linux driver so it can detect and take over that WDT.
+           */
+          &wdt {
+              status = "okay";
+          };
+          EOF
 
-    - name: 4. Pack Bootable SD Card Image (.img)
-      run: |
-        mkdir -p output
-        IMG="output/t113s3_sd_usb_backup.img"
-        PART="output/boot_part.img"
-        AWBOOT_BIN=$(ls awboot/awboot-boot-sd*.bin | head -n 1)
-        ZIMAGE="linux/arch/arm/boot/zImage"
-        DTB="linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb"
+          if ! grep -q 'sun8i-t113s-custom.dtb' "$DTS_DIR/Makefile"; then
+            grep -q 'sun8i-t113s-mangopi-mq-r-t113.dtb' "$DTS_DIR/Makefile"
+            sed -i 's/sun8i-t113s-mangopi-mq-r-t113.dtb/& sun8i-t113s-custom.dtb/' \
+              "$DTS_DIR/Makefile"
+          fi
 
-        test -f "$AWBOOT_BIN"
-        test -f "$ZIMAGE"
-        test -f "$DTB"
+          make sunxi_defconfig
 
-        dd if=/dev/zero of="$IMG" bs=1M count=256 status=none
-        parted -s "$IMG" mklabel msdos
-        parted -s "$IMG" mkpart primary fat32 4MiB 100%
+          ./scripts/config --enable BLK_DEV_INITRD
+          ./scripts/config --set-str INITRAMFS_SOURCE "../buildroot/output/images/rootfs.cpio"
 
-        dd if="$AWBOOT_BIN" of="$IMG" bs=1024 seek=8 conv=notrunc status=none
+          ./scripts/config --enable DEVTMPFS
+          ./scripts/config --enable DEVTMPFS_MOUNT
+          ./scripts/config --enable PROC_FS
+          ./scripts/config --enable SYSFS
+          ./scripts/config --enable TMPFS
 
-        dd if=/dev/zero of="$PART" bs=1M count=252 status=none
-        mkfs.vfat -F 32 -n "T113BOOT" "$PART"
-        mcopy -i "$PART" "$ZIMAGE" ::zImage
-        mcopy -i "$PART" "$DTB" ::sun8i-t113-mangopi-dual.dtb
-        dd if="$PART" of="$IMG" bs=1M seek=4 conv=notrunc status=none
-        rm -f "$PART"
+          ./scripts/config --enable SERIAL_8250
+          ./scripts/config --enable SERIAL_8250_CONSOLE
 
-        cp "$AWBOOT_BIN" output/
-        cp "$ZIMAGE" output/
-        cp "$DTB" output/sun8i-t113-mangopi-dual.dtb
-        ls -lh output/
+          ./scripts/config --enable WATCHDOG
+          ./scripts/config --enable SUNXI_WATCHDOG
 
-    - name: Upload All Artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: t113s3-complete-sd-image
-        path: output/*
-        if-no-files-found: error
+          ./scripts/config --enable GENERIC_PHY
+          ./scripts/config --enable PHY_SUN4I_USB
+          ./scripts/config --enable USB_PHY
+          ./scripts/config --enable EXTCON
+          ./scripts/config --enable POWER_SUPPLY
+          ./scripts/config --enable RESET_CONTROLLER
+          ./scripts/config --enable USB_SUPPORT
+          ./scripts/config --enable USB
+          ./scripts/config --enable USB_EHCI_HCD
+          ./scripts/config --enable USB_EHCI_HCD_PLATFORM
+          ./scripts/config --enable USB_OHCI_HCD
+          ./scripts/config --enable USB_OHCI_HCD_PLATFORM
+          ./scripts/config --enable USB_STORAGE
+          ./scripts/config --enable USB_UAS
+
+          ./scripts/config --enable MTD
+          ./scripts/config --enable MTD_BLOCK
+          ./scripts/config --enable MTD_NAND_CORE
+          ./scripts/config --enable MTD_OF_PARTS
+          ./scripts/config --enable MTD_CMDLINE_PARTS
+          ./scripts/config --enable MTD_SPI_NAND
+          ./scripts/config --enable MTD_SPI_NOR
+          ./scripts/config --enable SPI
+          ./scripts/config --enable SPI_SUN6I
+
+          ./scripts/config --enable VFAT_FS
+          ./scripts/config --enable EXFAT_FS
+          ./scripts/config --enable NLS_CODEPAGE_437
+          ./scripts/config --enable NLS_ISO8859_1
+
+          ./scripts/config --set-str CMDLINE \
+            "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 keep_bootcon panic=0 loglevel=8"
+          ./scripts/config --enable CMDLINE_FORCE
+
+          make olddefconfig
+
+          grep -q '^CONFIG_BLK_DEV_INITRD=y' .config
+          grep -q '^CONFIG_SUNXI_WATCHDOG=y' .config
+          grep -q '^CONFIG_PHY_SUN4I_USB=y' .config
+          grep -q '^CONFIG_USB_EHCI_HCD_PLATFORM=y' .config
+          grep -q '^CONFIG_USB_OHCI_HCD_PLATFORM=y' .config
+          grep -q '^CONFIG_MTD_SPI_NAND=y' .config
+          grep -q 'rootfs.cpio' .config
+
+          make -j"$(nproc)" zImage dtbs
+
+          test -s arch/arm/boot/zImage
+          test -s "$CUSTOM_DTB"
+
+          # AWBoot updates bootargs/memory and may add FDT properties.
+          dtc -I dtb -O dtb -p 8192 -o "$CUSTOM_DTB.tmp" "$CUSTOM_DTB"
+          mv "$CUSTOM_DTB.tmp" "$CUSTOM_DTB"
+
+          dtc -I dtb -O dts "$CUSTOM_DTB" > /tmp/t113-custom-check.dts
+          grep -q 'allwinner,sun20i-d1-wdt' /tmp/t113-custom-check.dts
+          grep -q 'allwinner,sun20i-d1-usb-phy' /tmp/t113-custom-check.dts
+          grep -q 'usb@4200000' /tmp/t113-custom-check.dts
+          grep -q 'usb@4200400' /tmp/t113-custom-check.dts
+          grep -q 'serial@2500000' /tmp/t113-custom-check.dts
+          echo "Kernel, DTB, watchdog, UART0 and USB1 build checks passed."
+
+      - name: 4. Pack and verify bootable SD image
+        run: |
+          set -euo pipefail
+
+          mkdir -p output
+          IMG="output/t113s3_sd_usb_backup.img"
+          PART="output/boot_part.img"
+          AWBOOT_BIN="$(find awboot -maxdepth 1 -type f -name 'awboot-boot-sd*.bin' -print -quit)"
+          ZIMAGE="linux/arch/arm/boot/zImage"
+          DTB="linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb"
+
+          test -s "$AWBOOT_BIN"
+          test -s "$ZIMAGE"
+          test -s "$DTB"
+          test -s buildroot/output/images/rootfs.cpio
+
+          # 256 MiB disk; first FAT32 partition begins at 4 MiB.
+          truncate -s 256M "$IMG"
+          parted -s "$IMG" mklabel msdos
+          parted -s "$IMG" mkpart primary fat32 4MiB 256MiB
+
+          # AWBoot SD boot sector is written at byte offset 8192 (MBR sector 16).
+          dd if="$AWBOOT_BIN" of="$IMG" bs=1024 seek=8 conv=notrunc status=none
+
+          truncate -s 252M "$PART"
+          mkfs.vfat -F 32 -n T113BOOT "$PART"
+          mcopy -i "$PART" "$ZIMAGE" ::zImage
+          mcopy -i "$PART" "$DTB" ::sun8i-t113-mangopi-dual.dtb
+
+          # Partition begins at 4 MiB in the complete image.
+          dd if="$PART" of="$IMG" bs=1M seek=4 conv=notrunc status=none
+
+          # Verify partition layout and FAT contents before publishing.
+          parted -s "$IMG" unit MiB print
+          mdir -i "$PART" ::
+          mdir -i "$PART" ::zImage
+          mdir -i "$PART" ::sun8i-t113-mangopi-dual.dtb
+          cmp -n 4096 "$AWBOOT_BIN" <(dd if="$IMG" bs=1 skip=8192 count=4096 status=none)
+
+          cp "$AWBOOT_BIN" output/
+          cp "$ZIMAGE" output/
+          cp "$DTB" output/sun8i-t113-mangopi-dual.dtb
+
+          {
+            echo "Board: Allwinner T113-S3 / MangoPi MQ-R-T113"
+            echo "Kernel: Linux 6.6"
+            echo "Buildroot: 2024.02.8"
+            echo "AWBoot: $(basename "$AWBOOT_BIN")"
+            echo "DTB: sun8i-t113-mangopi-dual.dtb"
+            echo "Watchdog: AWBoot handoff timeout 16 seconds; Linux SUNXI_WATCHDOG enabled"
+            echo "USB1: sun20i-d1 PHY + EHCI1 + OHCI1 enabled"
+            echo "Initramfs: embedded uncompressed Buildroot rootfs.cpio"
+            sha256sum "$IMG" "$AWBOOT_BIN" "$ZIMAGE" "$DTB"
+          } > output/BUILD-INFO.txt
+
+          ls -lh output/
+          test -s "$IMG"
+
+      - name: Upload SD image and build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: t113s3-fixed-sd-image
+          path: output/*
+          if-no-files-found: error
+          retention-days: 14
