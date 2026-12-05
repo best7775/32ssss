@@ -110,34 +110,16 @@ jobs:
           CUSTOM_DTS="$DTS_DIR/sun8i-t113s-custom.dts"
           CUSTOM_DTB="$DTS_DIR/sun8i-t113s-custom.dtb"
           test -f "$DTS_FILE"
-
-          # 在 allwinner 目录中查找 UART0 的引脚组名称
-          echo "=== uart0 related lines in dtsi files ==="
-          grep -rn "uart0" "$DTS_DIR"/*.dtsi | head -n 20 || true
-
-          UART0_PINS=$(grep -rho 'uart0_[a-z0-9_]*pins' "$DTS_DIR"/*.dtsi | sort -u | head -n 1 || true)
-          if [ -z "$UART0_PINS" ]; then
-            echo "ERROR: 未找到 uart0 引脚组名称，请查看上方 uart0 相关输出"
-            exit 1
-          fi
-          echo "UART0 pinctrl group: $UART0_PINS"
-
           cp "$DTS_FILE" "$CUSTOM_DTS"
 
           # 内置 DRAM：128 MiB，基址 0x40000000
-          cat << EOF >> "$CUSTOM_DTS"
+          cat << 'EOF' >> "$CUSTOM_DTS"
 
           / {
               memory@40000000 {
                   device_type = "memory";
                   reg = <0x40000000 0x08000000>;
               };
-          };
-
-          &uart0 {
-              pinctrl-names = "default";
-              pinctrl-0 = <&$UART0_PINS>;
-              status = "okay";
           };
 
           &usbphy {
@@ -188,8 +170,6 @@ jobs:
 
           echo "=== memory node check ==="
           fdtdump "$CUSTOM_DTB" | grep -A3 "memory@" || { echo "memory node missing"; exit 1; }
-          echo "=== uart0 check ==="
-          fdtdump "$CUSTOM_DTB" | grep -A8 "serial@2500000" || echo "warning: uart0 node not found in dtb"
           ls -l "$CUSTOM_DTB"
 
       - name: 4. Pack Bootable SD Card Image (.img)
