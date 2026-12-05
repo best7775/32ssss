@@ -107,19 +107,32 @@ jobs:
         run: |
           DTS_DIR="arch/arm/boot/dts/allwinner"
           DTS_FILE="$DTS_DIR/sun8i-t113s-mangopi-mq-r-t113.dts"
+          DTSI_FILE="$DTS_DIR/sun8i-t113s.dtsi"
           CUSTOM_DTS="$DTS_DIR/sun8i-t113s-custom.dts"
           CUSTOM_DTB="$DTS_DIR/sun8i-t113s-custom.dtb"
           test -f "$DTS_FILE"
+          test -f "$DTSI_FILE"
           cp "$DTS_FILE" "$CUSTOM_DTS"
 
+          # 自动读取 UART0 的引脚组名称，避免手写错误
+          UART0_PINS=$(grep -o 'uart0_[a-z0-9_]*pins' "$DTSI_FILE" | head -n 1)
+          test -n "$UART0_PINS"
+          echo "UART0 pinctrl group: $UART0_PINS"
+
           # 内置 DRAM：128 MiB，基址 0x40000000
-          cat << 'EOF' >> "$CUSTOM_DTS"
+          cat << EOF >> "$CUSTOM_DTS"
 
           / {
               memory@40000000 {
                   device_type = "memory";
                   reg = <0x40000000 0x08000000>;
               };
+          };
+
+          &uart0 {
+              pinctrl-names = "default";
+              pinctrl-0 = <&$UART0_PINS>;
+              status = "okay";
           };
 
           &usbphy {
@@ -155,7 +168,8 @@ jobs:
           ./scripts/config --enable EXFAT_FS
           ./scripts/config --enable NLS_CODEPAGE_437
           ./scripts/config --enable NLS_ISO8859_1
-          ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 root=/dev/ram0 rw"
+          ./scripts/config --enable SUNXI_WATCHDOG
+          ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 keep_bootcon root=/dev/ram0 rw panic=10 loglevel=8"
           ./scripts/config --enable CMDLINE_FORCE
           make olddefconfig
           make -j"$(nproc)" zImage dtbs
@@ -169,6 +183,8 @@ jobs:
 
           echo "=== memory node check ==="
           fdtdump "$CUSTOM_DTB" | grep -A3 "memory@" || { echo "memory node missing"; exit 1; }
+          echo "=== uart0 check ==="
+          fdtdump "$CUSTOM_DTB" | grep -A8 "serial@2500000" | grep -q 'status = "okay"' || echo "warning: uart0 status not confirmed"
           ls -l "$CUSTOM_DTB"
 
       - name: 4. Pack Bootable SD Card Image (.img)
