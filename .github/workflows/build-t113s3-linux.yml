@@ -84,6 +84,7 @@ jobs:
           BR2_TOOLCHAIN_BUILDROOT=y
           BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
           BR2_TOOLCHAIN_BUILDROOT_CXX=y
+          BR2_STATIC_LIBS=y
           BR2_TARGET_GENERIC_HOSTNAME="t113-backup"
           BR2_TARGET_GENERIC_ISSUE="Welcome to T113-S3 Recovery & Backup System"
           BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
@@ -100,6 +101,9 @@ jobs:
           rm -rf output
           make BR2_DEFCONFIG=t113_min_defconfig defconfig
           make HOSTCFLAGS="-O2 -std=gnu17" -j"$(nproc)"
+
+          ls -la output/target/bin/sh output/target/bin/busybox
+          file output/target/bin/busybox
 
           rm -f output/target/init output/target/linuxrc
           cat << 'EOF' > output/target/init
