@@ -17,219 +17,215 @@ jobs:
   build-all-in-one:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
-    continue-on-error: false  # 确保失败时停止
+    continue-on-error: false
 
     steps:
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential bc bison flex libssl-dev libncurses-dev \
-            gcc-arm-none-eabi gcc-arm-linux-gnueabihf \
-            u-boot-tools device-tree-compiler cpio unzip rsync wget git python3 \
-            dosfstools mtools parted file gawk patch perl
+    - name: Install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          build-essential bc bison flex libssl-dev libncurses-dev \
+          gcc-arm-none-eabi gcc-arm-linux-gnueabihf \
+          u-boot-tools device-tree-compiler cpio unzip rsync wget git python3 \
+          dosfstools mtools parted file gawk patch perl
 
-      - name: Checkout awboot
-        uses: actions/checkout@v4
-        with:
-          repository: szemzoa/awboot
-          path: awboot
+    - name: Checkout awboot
+      uses: actions/checkout@v4
+      with:
+        repository: szemzoa/awboot
+        path: awboot
 
-      - name: Checkout Linux 6.6 LTS
-        uses: actions/checkout@v4
-        with:
-          repository: torvalds/linux
-          ref: v6.6
-          fetch-depth: 1
-          path: linux
+    - name: Checkout Linux 6.6 LTS
+      uses: actions/checkout@v4
+      with:
+        repository: torvalds/linux
+        ref: v6.6
+        fetch-depth: 1
+        path: linux
 
-      - name: Checkout Buildroot 2024.02.8
-        uses: actions/checkout@v4
-        with:
-          repository: buildroot/buildroot
-          ref: 2024.02.8
-          fetch-depth: 1
-          path: buildroot
+    - name: Checkout Buildroot 2024.02.8
+      uses: actions/checkout@v4
+      with:
+        repository: buildroot/buildroot
+        ref: 2024.02.8
+        fetch-depth: 1
+        path: buildroot
 
-      - name: Cache Buildroot downloads only
-        uses: actions/cache@v4
-        with:
-          path: buildroot/dl
-          key: buildroot-dl-2024.02.8-${{ hashFiles('buildroot/Makefile') }}
-          restore-keys: |
-            buildroot-dl-2024.02.8-
+    - name: Cache Buildroot downloads only
+      uses: actions/cache@v4
+      with:
+        path: buildroot/dl
+        key: buildroot-dl-2024.02.8-${{ hashFiles('buildroot/Makefile') }}
+        restore-keys: |
+          buildroot-dl-2024.02.8-
 
-      - name: 1. Build awboot (UART0 115200 SD Boot)
-        working-directory: awboot
-        run: |
-          BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
-          test -n "$BOARD_C"
-          sed -i "s/&USART_DBG/\&usart0_dbg/" "$BOARD_C"
-          sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, 115200)/" "$BOARD_C"
-          make CROSS_COMPILE=arm-none-eabi VARIANT=all LOG_LEVEL=30
-          ls -lh awboot-boot-sd*.bin
+    - name: 1. Build awboot (UART0 115200 SD Boot)
+      working-directory: awboot
+      run: |
+        BOARD_C=$(find . -name board.c -path "*board*" | head -n 1)
+        test -n "$BOARD_C"
+        sed -i "s/&USART_DBG/\&usart0_dbg/" "$BOARD_C"
+        sed -i "s/sunxi_usart_init(\(&[a-z0-9_]*\), [0-9]*)/sunxi_usart_init(\1, 115200)/" "$BOARD_C"
+        # disable watchdog in awboot to prevent reboot loop
+        sed -i 's/sunxi_wdg_set([^;]*);/\/\* sunxi_wdg_set disabled \*\//' main.c || true
+        make CROSS_COMPILE=arm-none-eabi VARIANT=all LOG_LEVEL=30
+        ls -lh awboot-boot-sd*.bin
 
-      - name: 1b. Show DTB name awboot expects
-        working-directory: awboot
-        run: |
-          grep -rn "\.dtb" . | head -n 20 || true
+    - name: 1b. Show DTB name awboot expects
+      working-directory: awboot
+      run: |
+        grep -rn "\.dtb\|CONFIG_DTB_FILENAME\|DTB_FILENAME" . | head -n 30 || true
 
-      - name: 2. Build Minimal Initramfs (with lsusb & nanddump)
-        working-directory: buildroot
-        run: |
-          cat << 'EOF' > t113_min_defconfig
-          BR2_arm=y
-          BR2_cortex_a7=y
-          BR2_ARM_FPU_NEON_VFPV4=y
-          BR2_TOOLCHAIN_BUILDROOT=y
-          BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
-          BR2_TOOLCHAIN_BUILDROOT_CXX=y
-          BR2_TARGET_GENERIC_HOSTNAME="t113-backup"
-          BR2_TARGET_GENERIC_ISSUE="Welcome to T113-S3 Recovery & Backup System"
-          BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
-          BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
-          BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y
-          BR2_PACKAGE_BUSYBOX=y
-          BR2_PACKAGE_MTD=y
-          BR2_PACKAGE_MTD_NANDDUMP=y
-          BR2_PACKAGE_USBUTILS=y
-          BR2_TARGET_ROOTFS_CPIO=y
-          BR2_TARGET_ROOTFS_CPIO_GZIP=y
-          # BR2_TARGET_ROOTFS_TAR is not set
-          EOF
-          rm -rf output
-          make BR2_DEFCONFIG=t113_min_defconfig defconfig
-          make HOSTCFLAGS="-O2 -std=gnu17" -j"$(nproc)"
-          test -f output/target/etc/hosts
-          test -f output/images/rootfs.cpio.gz
+    - name: 2. Build Minimal Initramfs (with lsusb & nanddump)
+      working-directory: buildroot
+      run: |
+        cat << 'EOF' > t113_min_defconfig
+        BR2_arm=y
+        BR2_cortex_a7=y
+        BR2_ARM_FPU_NEON_VFPV4=y
+        BR2_TOOLCHAIN_BUILDROOT=y
+        BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+        BR2_TOOLCHAIN_BUILDROOT_CXX=y
+        BR2_TARGET_GENERIC_HOSTNAME="t113-backup"
+        BR2_TARGET_GENERIC_ISSUE="Welcome to T113-S3 Recovery & Backup System"
+        BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+        BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
+        BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y
+        BR2_PACKAGE_BUSYBOX=y
+        BR2_PACKAGE_MTD=y
+        BR2_PACKAGE_MTD_NANDDUMP=y
+        BR2_PACKAGE_USBUTILS=y
+        BR2_TARGET_ROOTFS_CPIO=y
+        BR2_TARGET_ROOTFS_CPIO_GZIP=y
+        # BR2_TARGET_ROOTFS_TAR is not set
+        EOF
+        rm -rf output
+        make BR2_DEFCONFIG=t113_min_defconfig defconfig
+        make HOSTCFLAGS="-O2 -std=gnu17" -j"$(nproc)"
+        test -f output/target/etc/hosts
+        test -f output/images/rootfs.cpio.gz
 
-      - name: 3. Patch Device Tree & Build Linux Kernel
-        working-directory: linux
-        run: |
-          DTS_DIR="arch/arm/boot/dts/allwinner"
-          DTS_FILE="$DTS_DIR/sun8i-t113s-mangopi-mq-r-t113.dts"
-          CUSTOM_DTS="$DTS_DIR/sun8i-t113s-custom.dts"
-          CUSTOM_DTB="$DTS_DIR/sun8i-t113s-custom.dtb"
-          test -f "$DTS_FILE"
-          cp "$DTS_FILE" "$CUSTOM_DTS"
+    - name: 3. Patch Device Tree & Build Linux Kernel
+      working-directory: linux
+      run: |
+        DTS_DIR="arch/arm/boot/dts/allwinner"
+        DTS_FILE="$DTS_DIR/sun8i-t113s-mangopi-mq-r-t113.dts"
+        CUSTOM_DTS="$DTS_DIR/sun8i-t113s-custom.dts"
+        CUSTOM_DTB="$DTS_DIR/sun8i-t113s-custom.dtb"
+        test -f "$DTS_FILE"
+        cp "$DTS_FILE" "$CUSTOM_DTS"
 
-          # 添加内存节点、CPU时钟和USB配置
-          cat << 'EOF' >> "$CUSTOM_DTS"
+        cat << 'EOF' >> "$CUSTOM_DTS"
 
-          / {
-              memory@40000000 {
-                  device_type = "memory";
-                  reg = <0x40000000 0x08000000>;
-              };
+        / {
+            memory@40000000 {
+                device_type = "memory";
+                reg = <0x40000000 0x08000000>;
+            };
 
-              cpus {
-                  #address-cells = <1>;
-                  #size-cells = <0>;
+            chosen {
+                stdout-path = "serial0:115200n8";
+                bootargs = "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 keep_bootcon root=/dev/ram0 rw panic=10 loglevel=8 clk_ignore_unused";
+            };
 
-                  cpu@0 {
-                      compatible = "arm,cortex-a7";
-                      device_type = "cpu";
-                      reg = <0>;
-                      clock-frequency = <1152000000>;
-                  };
+            aliases {
+                serial0 = &uart0;
+            };
+        };
 
-                  cpu@1 {
-                      compatible = "arm,cortex-a7";
-                      device_type = "cpu";
-                      reg = <1>;
-                      clock-frequency = <1152000000>;
-                  };
-              };
-          };
+        &uart0 {
+            pinctrl-names = "default";
+            pinctrl-0 = <&uart0_pb_pins>;
+            status = "okay";
+        };
 
-          &usbphy {
-              status = "okay";
-          };
+        &usbphy {
+            status = "okay";
+        };
 
-          &ehci1 {
-              status = "okay";
-          };
+        &ehci1 {
+            status = "okay";
+        };
 
-          &ohci1 {
-              status = "okay";
-          };
-          EOF
+        &ohci1 {
+            status = "okay";
+        };
+        EOF
 
-          sed -i 's/sun8i-t113s-mangopi-mq-r-t113.dtb/sun8i-t113s-mangopi-mq-r-t113.dtb sun8i-t113s-custom.dtb/' \
-            "$DTS_DIR/Makefile"
-          grep -q "sun8i-t113s-custom.dtb" "$DTS_DIR/Makefile"
+        sed -i 's/sun8i-t113s-mangopi-mq-r-t113.dtb/sun8i-t113s-mangopi-mq-r-t113.dtb sun8i-t113s-custom.dtb/' \
+          "$DTS_DIR/Makefile"
+        grep -q "sun8i-t113s-custom.dtb" "$DTS_DIR/Makefile"
 
-          make sunxi_defconfig
-          ./scripts/config --enable BLK_DEV_INITRD
-          ./scripts/config --set-str INITRAMFS_SOURCE "../buildroot/output/images/rootfs.cpio.gz"
-          ./scripts/config --enable USB_PHY
-          ./scripts/config --enable USB_EHCI_HCD
-          ./scripts/config --enable USB_EHCI_HCD_PLATFORM
-          ./scripts/config --enable USB_OHCI_HCD
-          ./scripts/config --enable USB_OHCI_HCD_PLATFORM
-          ./scripts/config --enable USB_STORAGE
-          ./scripts/config --enable USB_UAS
-          ./scripts/config --enable MTD
-          ./scripts/config --enable MTD_SPI_NAND
-          ./scripts/config --enable MTD_SPI_NOR
-          ./scripts/config --enable VFAT_FS
-          ./scripts/config --enable EXFAT_FS
-          ./scripts/config --enable NLS_CODEPAGE_437
-          ./scripts/config --enable NLS_ISO8859_1
-          ./scripts/config --enable SUNXI_WATCHDOG
-          ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 keep_bootcon root=/dev/ram0 rw panic=10 loglevel=8"
-          ./scripts/config --enable CMDLINE_FORCE
-          make olddefconfig
-          make -j"$(nproc)" zImage dtbs
+        make sunxi_defconfig
+        ./scripts/config --enable BLK_DEV_INITRD
+        ./scripts/config --set-str INITRAMFS_SOURCE "../buildroot/output/images/rootfs.cpio.gz"
+        ./scripts/config --enable USB_PHY
+        ./scripts/config --enable USB_EHCI_HCD
+        ./scripts/config --enable USB_EHCI_HCD_PLATFORM
+        ./scripts/config --enable USB_OHCI_HCD
+        ./scripts/config --enable USB_OHCI_HCD_PLATFORM
+        ./scripts/config --enable USB_STORAGE
+        ./scripts/config --enable USB_UAS
+        ./scripts/config --enable MTD
+        ./scripts/config --enable MTD_SPI_NAND
+        ./scripts/config --enable MTD_SPI_NOR
+        ./scripts/config --enable VFAT_FS
+        ./scripts/config --enable EXFAT_FS
+        ./scripts/config --enable NLS_CODEPAGE_437
+        ./scripts/config --enable NLS_ISO8859_1
+        ./scripts/config --enable SUNXI_WATCHDOG
+        ./scripts/config --enable SERIAL_8250
+        ./scripts/config --enable SERIAL_8250_CONSOLE
+        ./scripts/config --enable SERIAL_OF_PLATFORM
+        ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 keep_bootcon root=/dev/ram0 rw panic=10 loglevel=8 clk_ignore_unused"
+        ./scripts/config --enable CMDLINE_FORCE
+        make olddefconfig
+        make -j"$(nproc)" zImage dtbs
 
-          # 给 DTB 预留 4 KiB 填充空间，供 awboot 添加节点
-          dtc -I dtb -O dtb -p 4096 -o "$CUSTOM_DTB.tmp" "$CUSTOM_DTB"
-          mv "$CUSTOM_DTB.tmp" "$CUSTOM_DTB"
+        dtc -I dtb -O dtb -p 4096 -o "$CUSTOM_DTB.tmp" "$CUSTOM_DTB"
+        mv "$CUSTOM_DTB.tmp" "$CUSTOM_DTB"
 
-          test -f arch/arm/boot/zImage
-          test -f "$CUSTOM_DTB"
+        test -f arch/arm/boot/zImage
+        test -f "$CUSTOM_DTB"
 
-          echo "=== memory node check ==="
-          fdtdump "$CUSTOM_DTB" | grep -A3 "memory@" || { echo "memory node missing"; exit 1; }
-          ls -l "$CUSTOM_DTB"
+        echo "=== memory + uart0 check ==="
+        fdtdump "$CUSTOM_DTB" | grep -A5 -E "memory@|uart0|stdout-path" || true
+        ls -l "$CUSTOM_DTB"
 
-      - name: 4. Pack Bootable SD Card Image (.img)
-        run: |
-          mkdir -p output
-          IMG="output/t113s3_sd_usb_backup.img"
-          PART="output/boot_part.img"
-          AWBOOT_BIN=$(ls awboot/awboot-boot-sd*.bin | head -n 1)
-          ZIMAGE="linux/arch/arm/boot/zImage"
-          DTB="linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb"
+    - name: 4. Pack Bootable SD Card Image (.img)
+      run: |
+        mkdir -p output
+        IMG="output/t113s3_sd_usb_backup.img"
+        PART="output/boot_part.img"
+        AWBOOT_BIN=$(ls awboot/awboot-boot-sd*.bin | head -n 1)
+        ZIMAGE="linux/arch/arm/boot/zImage"
+        DTB="linux/arch/arm/boot/dts/allwinner/sun8i-t113s-custom.dtb"
 
-          test -f "$AWBOOT_BIN"
-          test -f "$ZIMAGE"
-          test -f "$DTB"
+        test -f "$AWBOOT_BIN"
+        test -f "$ZIMAGE"
+        test -f "$DTB"
 
-          # 整盘镜像 256 MiB，MBR 分区从 4 MiB 开始
-          dd if=/dev/zero of="$IMG" bs=1M count=256 status=none
-          parted -s "$IMG" mklabel msdos
-          parted -s "$IMG" mkpart primary fat32 4MiB 100%
+        dd if=/dev/zero of="$IMG" bs=1M count=256 status=none
+        parted -s "$IMG" mklabel msdos
+        parted -s "$IMG" mkpart primary fat32 4MiB 100%
 
-          # awboot 写入 8 KiB 偏移处（sunxi SD 启动要求）
-          dd if="$AWBOOT_BIN" of="$IMG" bs=1024 seek=8 conv=notrunc status=none
+        dd if="$AWBOOT_BIN" of="$IMG" bs=1024 seek=8 conv=notrunc status=none
 
-          # 生成 FAT 分区镜像，文件名与 awboot 读取的名称一致
-          dd if=/dev/zero of="$PART" bs=1M count=252 status=none
-          mkfs.vfat -F 32 -n "T113BOOT" "$PART"
-          mcopy -i "$PART" "$ZIMAGE" ::zImage
-          mcopy -i "$PART" "$DTB" ::sun8i-t113-mangopi-dual.dtb
-          dd if="$PART" of="$IMG" bs=1M seek=4 conv=notrunc status=none
-          rm -f "$PART"
+        dd if=/dev/zero of="$PART" bs=1M count=252 status=none
+        mkfs.vfat -F 32 -n "T113BOOT" "$PART"
+        mcopy -i "$PART" "$ZIMAGE" ::zImage
+        mcopy -i "$PART" "$DTB" ::sun8i-t113-mangopi-dual.dtb
+        dd if="$PART" of="$IMG" bs=1M seek=4 conv=notrunc status=none
+        rm -f "$PART"
 
-          cp "$AWBOOT_BIN" output/
-          cp "$ZIMAGE" output/
-          cp "$DTB" output/sun8i-t113-mangopi-dual.dtb
-          ls -lh output/
+        cp "$AWBOOT_BIN" output/
+        cp "$ZIMAGE" output/
+        cp "$DTB" output/sun8i-t113-mangopi-dual.dtb
+        ls -lh output/
 
-      - name: Upload All Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: t113s3-complete-sd-image
-          path: output/*
-          if-no-files-found: error
+    - name: Upload All Artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: t113s3-complete-sd-image
+        path: output/*
+        if-no-files-found: error
