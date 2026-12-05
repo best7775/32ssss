@@ -17,6 +17,7 @@ jobs:
   build-all-in-one:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
+    continue-on-error: false  # 确保失败时停止
 
     steps:
       - name: Install build dependencies
@@ -112,13 +113,32 @@ jobs:
           test -f "$DTS_FILE"
           cp "$DTS_FILE" "$CUSTOM_DTS"
 
-          # 内置 DRAM：128 MiB，基址 0x40000000
+          # 添加内存节点、CPU时钟和USB配置
           cat << 'EOF' >> "$CUSTOM_DTS"
 
           / {
               memory@40000000 {
                   device_type = "memory";
                   reg = <0x40000000 0x08000000>;
+              };
+
+              cpus {
+                  #address-cells = <1>;
+                  #size-cells = <0>;
+
+                  cpu@0 {
+                      compatible = "arm,cortex-a7";
+                      device_type = "cpu";
+                      reg = <0>;
+                      clock-frequency = <1152000000>;
+                  };
+
+                  cpu@1 {
+                      compatible = "arm,cortex-a7";
+                      device_type = "cpu";
+                      reg = <1>;
+                      clock-frequency = <1152000000>;
+                  };
               };
           };
 
@@ -142,6 +162,7 @@ jobs:
           make sunxi_defconfig
           ./scripts/config --enable BLK_DEV_INITRD
           ./scripts/config --set-str INITRAMFS_SOURCE "../buildroot/output/images/rootfs.cpio.gz"
+          ./scripts/config --enable USB_PHY
           ./scripts/config --enable USB_EHCI_HCD
           ./scripts/config --enable USB_EHCI_HCD_PLATFORM
           ./scripts/config --enable USB_OHCI_HCD
