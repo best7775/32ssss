@@ -83,6 +83,7 @@ jobs:
           BR2_ARM_FPU_NEON_VFPV4=y
           BR2_TOOLCHAIN_BUILDROOT=y
           BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+          BR2_TOOLCHAIN_BUILDROOT_CXX=y
           BR2_TARGET_GENERIC_HOSTNAME="t113-backup"
           BR2_TARGET_GENERIC_ISSUE="Welcome to T113-S3 Recovery & Backup System"
           BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
@@ -100,32 +101,43 @@ jobs:
           make BR2_DEFCONFIG=t113_min_defconfig defconfig
           make HOSTCFLAGS="-O2 -std=gnu17" -j"$(nproc)"
 
-          ls -la output/target/bin/sh output/target/bin/busybox
-          file output/target/bin/busybox
+          sudo mkdir -p output/target/dev output/target/proc output/target/sys output/target/mnt/sd output/target/mnt/usb
+          sudo rm -f output/target/dev/console output/target/dev/null
+          sudo mknod -m 600 output/target/dev/console c 5 1
+          sudo mknod -m 666 output/target/dev/null c 1 3
 
-          rm -f output/target/init output/target/linuxrc
-          cat << 'EOF' > output/target/init
+          sudo rm -f output/target/init output/target/linuxrc
+          cat << 'EOF' | sudo tee output/target/init > /dev/null
           #!/bin/sh
-          echo "=== [1] mount pseudo fs ==="
-          mount -t proc proc /proc
-          mount -t sysfs sysfs /sys
-          mount -t devtmpfs devtmpfs /dev
-          mkdir -p /dev/pts /mnt/sd /mnt/usb
-          mount -t devpts devpts /dev/pts
-          echo /sbin/mdev > /proc/sys/kernel/hotplug
-          mdev -s
+          echo "=== /init started ===" > /dev/kmsg 2>/dev/null || true
+          echo "=== /init started ===" > /dev/console 2>/dev/null || true
+          mount -t proc proc /proc 2>/dev/null || true
+          mount -t sysfs sysfs /sys 2>/dev/null || true
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+          mkdir -p /dev/pts /mnt/sd /mnt/usb 2>/dev/null || true
+          mount -t devpts devpts /dev/pts 2>/dev/null || true
+          echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
+          mdev -s 2>/dev/null || true
 
-          echo "=== [2] open ttyS0 & launch shell ==="
-          exec 0</dev/ttyS0 1>/dev/ttyS0 2>/dev/ttyS0
-          setsid /bin/sh -c 'exec /bin/sh' < /dev/ttyS0 > /dev/ttyS0 2>&1
-          echo "=== [3] shell exited, hold PID 1 ==="
-          sleep 999999
+          echo "==========================================" > /dev/console 2>/dev/null || true
+          echo " T113-S3 Recovery & Backup Shell Ready" > /dev/console 2>/dev/null || true
+          echo "==========================================" > /dev/console 2>/dev/null || true
+
+          while true; do
+            if [ -c /dev/ttyS0 ]; then
+              /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1 || true
+            else
+              /bin/sh </dev/console >/dev/console 2>&1 || true
+            fi
+            echo "shell loop tick" > /dev/kmsg 2>/dev/null || true
+            sleep 2
+          done
           EOF
-          chmod 755 output/target/init
+          sudo chmod 755 output/target/init
 
           (
             cd output/target
-            find . -print0 | cpio --null -ov --format=newc | gzip -9 > ../images/rootfs.cpio.gz
+            sudo find . -print0 | sudo cpio --null -ov --format=newc | gzip -9 > ../images/rootfs.cpio.gz
           )
 
           test -f output/images/rootfs.cpio.gz
@@ -172,6 +184,10 @@ jobs:
               };
           };
 
+          &uart0 {
+              status = "okay";
+          };
+
           &usbphy {
               status = "okay";
           };
@@ -198,16 +214,16 @@ jobs:
           ./scripts/config --enable USB_OHCI_HCD
           ./scripts/config --enable USB_OHCI_HCD_PLATFORM
           ./scripts/config --enable USB_STORAGE
-          ./scripts/config --disable USB_UAS
+          ./scripts/config --enable USB_UAS
           ./scripts/config --enable MTD
           ./scripts/config --enable MTD_SPI_NAND
-          ./scripts/config --disable MTD_SPI_NOR
+          ./scripts/config --enable MTD_SPI_NOR
           ./scripts/config --enable VFAT_FS
-          ./scripts/config --disable EXFAT_FS
+          ./scripts/config --enable EXFAT_FS
           ./scripts/config --enable NLS_CODEPAGE_437
           ./scripts/config --enable NLS_ISO8859_1
           ./scripts/config --disable SUNXI_WATCHDOG
-          ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 keep_bootcon clk_ignore_unused root=/dev/ram0 rw loglevel=8"
+          ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 keep_bootcon clk_ignore_unused root=/dev/ram0 rw panic=10 loglevel=8"
           ./scripts/config --enable CMDLINE_FORCE
           make olddefconfig
           make -j"$(nproc)" zImage dtbs
