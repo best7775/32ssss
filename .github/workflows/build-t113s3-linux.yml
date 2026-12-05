@@ -104,26 +104,21 @@ jobs:
           rm -f output/target/init output/target/linuxrc
           cat << 'EOF' > output/target/init
           #!/bin/sh
-          mount -t proc proc /proc
-          mount -t sysfs sysfs /sys
-          mount -t devtmpfs devtmpfs /dev
-          [ -c /dev/console ] || mknod -m 600 /dev/console c 5 1
-          [ -c /dev/null ] || mknod -m 666 /dev/null c 1 3
+          echo ">>> /init started"
+          mount -t proc proc /proc || echo "mount proc failed"
+          mount -t sysfs sysfs /sys || echo "mount sysfs failed"
+          mount -t devtmpfs devtmpfs /dev || echo "mount devtmpfs failed"
           mkdir -p /dev/pts /mnt/sd /mnt/usb
-          mount -t devpts devpts /dev/pts
-          echo /sbin/mdev > /proc/sys/kernel/hotplug
-          mdev -s
+          mount -t devpts devpts /dev/pts || true
+          [ -e /proc/sys/kernel/hotplug ] && echo /sbin/mdev > /proc/sys/kernel/hotplug || true
+          mdev -s || true
 
           echo "=========================================="
           echo " T113-S3 Recovery & Backup Shell Ready"
           echo "=========================================="
           while true; do
-            if command -v cttyhack >/dev/null 2>&1; then
-              setsid cttyhack /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1 || /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1
-            else
-              setsid /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1 || /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1
-            fi
-            echo "Shell exited, restarting shell in 1s..."
+            /bin/sh -i || true
+            echo ">>> sh exited, retrying..."
             sleep 1
           done
           EOF
