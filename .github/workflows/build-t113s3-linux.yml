@@ -72,6 +72,11 @@ jobs:
           make CROSS_COMPILE=arm-none-eabi VARIANT=all LOG_LEVEL=30
           ls -lh awboot-boot-sd*.bin
 
+      - name: 1b. Show DTB name awboot expects
+        working-directory: awboot
+        run: |
+          grep -rn "\.dtb" . | head -n 20 || true
+
       - name: 2. Build Minimal Initramfs (with lsusb & nanddump)
         working-directory: buildroot
         run: |
@@ -104,10 +109,20 @@ jobs:
         run: |
           DTS_DIR="arch/arm/boot/dts/allwinner"
           DTS_FILE="$DTS_DIR/sun8i-t113s-mangopi-mq-r-t113.dts"
+          CUSTOM_DTS="$DTS_DIR/sun8i-t113s-custom.dts"
+          CUSTOM_DTB="$DTS_DIR/sun8i-t113s-custom.dtb"
           test -f "$DTS_FILE"
-          cp "$DTS_FILE" "$DTS_DIR/sun8i-t113s-custom.dts"
+          cp "$DTS_FILE" "$CUSTOM_DTS"
 
-          cat << 'EOF' >> "$DTS_DIR/sun8i-t113s-custom.dts"
+          # 内置 DRAM：128 MiB，基址 0x40000000
+          cat << 'EOF' >> "$CUSTOM_DTS"
+
+          / {
+              memory@40000000 {
+                  device_type = "memory";
+                  reg = <0x40000000 0x08000000>;
+              };
+          };
 
           &usbphy {
               status = "okay";
@@ -118,27 +133,6 @@ jobs:
           };
 
           &ohci1 {
-              status = "okay";
-          };
-
-          &spi0 {
-              pinctrl-names = "default";
-              pinctrl-0 = <&spi0_pins>;
-              status = "okay";
-
-              flash@0 {
-                  compatible = "spi-nand";
-                  reg = <0>;
-                  spi-max-frequency = <50000000>;
-              };
-          };
-
-          &mmc2 {
-              pinctrl-names = "default";
-              pinctrl-0 = <&mmc2_pins>;
-              bus-width = <4>;
-              non-removable;
-              cap-mmc-hw-reset;
               status = "okay";
           };
           EOF
@@ -167,8 +161,17 @@ jobs:
           ./scripts/config --enable CMDLINE_FORCE
           make olddefconfig
           make -j"$(nproc)" zImage dtbs
+
+          # 给 DTB 预留 4 KiB 填充空间，供 awboot 添加节点
+          dtc -I dtb -O dtb -p 4096 -o "$CUSTOM_DTB.tmp" "$CUSTOM_DTB"
+          mv "$CUSTOM_DTB.tmp" "$CUSTOM_DTB"
+
           test -f arch/arm/boot/zImage
-          test -f "$DTS_DIR/sun8i-t113s-custom.dtb"
+          test -f "$CUSTOM_DTB"
+
+          echo "=== memory node check ==="
+          fdtdump "$CUSTOM_DTB" | grep -A3 "memory@" || { echo "memory node missing"; exit 1; }
+          ls -l "$CUSTOM_DTB"
 
       - name: 4. Pack Bootable SD Card Image (.img)
         run: |
@@ -183,7 +186,7 @@ jobs:
           test -f "$ZIMAGE"
           test -f "$DTB"
 
-          # 整盘镜像 256 MiB，MBR 分区从 4 MiB 开始，占用到盘末尾（约 252 MiB）
+          # 整盘镜像 256 MiB，MBR 分区从 4 MiB 开始
           dd if=/dev/zero of="$IMG" bs=1M count=256 status=none
           parted -s "$IMG" mklabel msdos
           parted -s "$IMG" mkpart primary fat32 4MiB 100%
@@ -191,17 +194,17 @@ jobs:
           # awboot 写入 8 KiB 偏移处（sunxi SD 启动要求）
           dd if="$AWBOOT_BIN" of="$IMG" bs=1024 seek=8 conv=notrunc status=none
 
-          # 单独生成 FAT 分区镜像，再写入 4 MiB 偏移处
+          # 生成 FAT 分区镜像，文件名与 awboot 读取的名称一致
           dd if=/dev/zero of="$PART" bs=1M count=252 status=none
           mkfs.vfat -F 32 -n "T113BOOT" "$PART"
           mcopy -i "$PART" "$ZIMAGE" ::zImage
-          mcopy -i "$PART" "$DTB" ::sun8i-t113s.dtb
+          mcopy -i "$PART" "$DTB" ::sun8i-t113-mangopi-dual.dtb
           dd if="$PART" of="$IMG" bs=1M seek=4 conv=notrunc status=none
           rm -f "$PART"
 
           cp "$AWBOOT_BIN" output/
           cp "$ZIMAGE" output/
-          cp "$DTB" output/sun8i-t113s.dtb
+          cp "$DTB" output/sun8i-t113-mangopi-dual.dtb
           ls -lh output/
 
       - name: Upload All Artifacts
