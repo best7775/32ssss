@@ -118,6 +118,12 @@ jobs:
           mount -t devpts devpts /dev/pts 2>/dev/null || true
           mdev -s 2>/dev/null || true
 
+          # Keep the hardware watchdog fed so the SoC does not reset the board
+          if [ -c /dev/watchdog ]; then
+            ( while true; do echo 1 > /dev/watchdog 2>/dev/null; sleep 1; done ) &
+            echo "watchdog keepalive started" > /dev/kmsg 2>/dev/null || true
+          fi
+
           echo "==========================================" > /dev/console 2>/dev/null || true
           echo " T113-S3 Recovery & Backup Shell Ready" > /dev/console 2>/dev/null || true
           echo "==========================================" > /dev/console 2>/dev/null || true
@@ -225,7 +231,8 @@ jobs:
           ./scripts/config --enable EXFAT_FS
           ./scripts/config --enable NLS_CODEPAGE_437
           ./scripts/config --enable NLS_ISO8859_1
-          ./scripts/config --disable SUNXI_WATCHDOG
+          ./scripts/config --enable WATCHDOG
+          ./scripts/config --enable SUNXI_WATCHDOG
           ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 clk_ignore_unused root=/dev/ram0 rw panic=0 loglevel=8"
           ./scripts/config --enable CMDLINE_FORCE
           make olddefconfig
