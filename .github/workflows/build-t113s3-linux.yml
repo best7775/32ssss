@@ -124,9 +124,9 @@ jobs:
 
           while true; do
             if [ -c /dev/ttyS0 ]; then
-              setsid cttyhack /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1 || true
+              /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1 || true
             else
-              setsid cttyhack /bin/sh </dev/console >/dev/console 2>&1 || true
+              /bin/sh </dev/console >/dev/console 2>&1 || true
             fi
             echo "shell loop tick" > /dev/kmsg 2>/dev/null || true
             sleep 2
@@ -226,7 +226,7 @@ jobs:
           ./scripts/config --enable NLS_CODEPAGE_437
           ./scripts/config --enable NLS_ISO8859_1
           ./scripts/config --disable SUNXI_WATCHDOG
-          ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 clk_ignore_unused root=/dev/ram0 rw panic=10 loglevel=8"
+          ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 clk_ignore_unused root=/dev/ram0 rw panic=0 loglevel=8"
           ./scripts/config --enable CMDLINE_FORCE
           make olddefconfig
           make -j"$(nproc)" zImage dtbs
