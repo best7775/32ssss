@@ -116,7 +116,6 @@ jobs:
           mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
           mkdir -p /dev/pts /mnt/sd /mnt/usb 2>/dev/null || true
           mount -t devpts devpts /dev/pts 2>/dev/null || true
-          echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
           mdev -s 2>/dev/null || true
 
           echo "==========================================" > /dev/console 2>/dev/null || true
@@ -125,9 +124,9 @@ jobs:
 
           while true; do
             if [ -c /dev/ttyS0 ]; then
-              /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1 || true
+              setsid cttyhack /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1 || true
             else
-              /bin/sh </dev/console >/dev/console 2>&1 || true
+              setsid cttyhack /bin/sh </dev/console >/dev/console 2>&1 || true
             fi
             echo "shell loop tick" > /dev/kmsg 2>/dev/null || true
             sleep 2
@@ -199,6 +198,10 @@ jobs:
           &ohci1 {
               status = "okay";
           };
+
+          &mmc1 {
+              status = "disabled";
+          };
           EOF
 
           sed -i 's/sun8i-t113s-mangopi-mq-r-t113.dtb/sun8i-t113s-mangopi-mq-r-t113.dtb sun8i-t113s-custom.dtb/' \
@@ -223,7 +226,7 @@ jobs:
           ./scripts/config --enable NLS_CODEPAGE_437
           ./scripts/config --enable NLS_ISO8859_1
           ./scripts/config --disable SUNXI_WATCHDOG
-          ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 keep_bootcon clk_ignore_unused root=/dev/ram0 rw panic=10 loglevel=8"
+          ./scripts/config --set-str CMDLINE "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 clk_ignore_unused root=/dev/ram0 rw panic=10 loglevel=8"
           ./scripts/config --enable CMDLINE_FORCE
           make olddefconfig
           make -j"$(nproc)" zImage dtbs
