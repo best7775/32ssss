@@ -1,9 +1,7 @@
-name: Build T113-S3 U-Boot (Full Featured)
+name: Build T113-S3 U-Boot (Official SDK)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
 
 env:
   ARCH: arm
@@ -23,38 +21,15 @@ jobs:
             gcc-arm-linux-gnueabihf u-boot-tools \
             device-tree-compiler wget git python3
 
-      - name: Checkout U-Boot (T113-S3 社区分支)
-        uses: actions/checkout@v4
-        with:
-          repository: jaganath-sunxi/u-boot
-          ref: t113-s3  # 或 `main`/`master`
-          path: uboot
-
-      - name: Configure U-Boot for T113-S3
-        working-directory: uboot
+      - name: Download T113-S3 SDK (U-Boot included)
         run: |
-          # 使用 T113-S3 默认配置
-          make t113_s3_defconfig || make CROSS_COMPILE=${{ env.CROSS_COMPILE }} t113_s3_defconfig
-          # 启用关键功能
-          ./scripts/config --enable CMD_USB
-          ./scripts/config --enable CMD_FAT
-          ./scripts/config --enable CMD_NAND
-          ./scripts/config --enable CMD_MTDPARTS
-          ./scripts/config --enable CMD_UMS
-
-      - name: Build U-Boot
-        working-directory: uboot
-        run: |
-          make -j$(nproc) CROSS_COMPILE=${{ env.CROSS_COMPILE }}
+          wget -q https://dl.linux-sunxi.org/SDK/T113-iTOP-ELF-2023-07-28.tar.gz
+          tar -xzf T113-iTOP-ELF-2023-07-28.tar.gz
+          cd T113-iTOP-ELF/tools/pack/chips/t113/image
           ls -lh u-boot-sunxi-with-spl.bin
 
-      - name: Verify Features
-        working-directory: uboot
-        run: |
-          strings u-boot-sunxi-with-spl.bin | grep -E "usb|nand|fat|ums" || echo "Warning: Features may be missing!"
-
-      - name: Upload Artifact
+      - name: Upload U-Boot Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: t113-s3-uboot
-          path: uboot/u-boot-sunxi-with-spl.bin
+          name: t113-s3-uboot-official
+          path: T113-iTOP-ELF/tools/pack/chips/t113/image/u-boot-sunxi-with-spl.bin
