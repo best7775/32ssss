@@ -21,25 +21,21 @@ jobs:
             gcc-arm-linux-gnueabihf u-boot-tools \
             device-tree-compiler wget git python3
 
-      - name: Download T113-S3 SDK (U-Boot included)
+      - name: Download T113-S3 SDK
         run: |
-          # 官方 T113-S3 SDK 下载链接（2024年最新版）
           wget -q https://dl.linux-sunxi.org/SDK/T113-iTOP-ELF-2024-03-15.tar.gz
           tar -xzf T113-iTOP-ELF-2024-03-15.tar.gz
           cd T113-iTOP-ELF/tools/pack/chips/t113/image
 
-          # 验证 U-Boot 文件
+      - name: Verify and upload U-Boot
+        run: |
           ls -lh u-boot-sunxi-with-spl.bin
           file u-boot-sunxi-with-spl.bin
-
-      - name: Verify U-Boot Features
-        run: |
-          # 检查关键功能是否编译进去
-          strings T113-iTOP-ELF/tools/pack/chips/t113/image/u-boot-sunxi-with-spl.bin | \
-            grep -E "ums|nand|fat|usb|nanddump" || echo "Warning: Some features may be missing!"
+          strings u-boot-sunxi-with-spl.bin | grep -E "ums|nand|fat" || echo "Warning: Features may be missing!"
+          cp u-boot-sunxi-with-spl.bin ../..
 
       - name: Upload U-Boot Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: t113-s3-uboot-official
-          path: T113-iTOP-ELF/tools/pack/chips/t113/image/u-boot-sunxi-with-spl.bin
+          name: t113-s3-uboot
+          path: T113-iTOP-ELF/u-boot-sunxi-with-spl.bin
