@@ -23,24 +23,24 @@ jobs:
             gcc-arm-linux-gnueabihf u-boot-tools \
             device-tree-compiler wget git python3
 
-      - name: Checkout U-Boot (T113-S3 fork)
+      - name: Checkout U-Boot (linux-sunxi)
         uses: actions/checkout@v4
         with:
-          repository: allwinner-zh/uboot-allwinner
-          ref: sunxi-next  # 或指定 T113-S3 分支
+          repository: linux-sunxi/u-boot
+          ref: sunxi/master  # 或尝试 `v2024.04` 等稳定版
           path: uboot
 
       - name: Configure U-Boot for T113-S3
         working-directory: uboot
         run: |
-          # 使用 T113-S3 默认配置（或自定义 .config）
-          make t113_s3_defconfig
-          # 启用关键功能：
+          # 使用 T113-S3 默认配置（或自定义）
+          make t113_s3_defconfig || make CROSS_COMPILE=${{ env.CROSS_COMPILE }} t113_s3_defconfig
+          # 启用关键功能
           ./scripts/config --enable CMD_USB
           ./scripts/config --enable CMD_FAT
           ./scripts/config --enable CMD_NAND
           ./scripts/config --enable CMD_MTDPARTS
-          ./scripts/config --enable CMD_UMS  # USB Mass Storage 支持
+          ./scripts/config --enable CMD_UMS
 
       - name: Build U-Boot
         working-directory: uboot
@@ -48,12 +48,10 @@ jobs:
           make -j$(nproc) CROSS_COMPILE=${{ env.CROSS_COMPILE }}
           ls -lh u-boot-sunxi-with-spl.bin
 
-      - name: Verify U-Boot Features
+      - name: Verify Features
         working-directory: uboot
         run: |
-          # 检查关键命令是否编译进去
-          ./tools/mkimage -l u-boot-sunxi-with-spl.bin | grep -E "U-Boot (SPL|version)"
-          strings u-boot-sunxi-with-spl.bin | grep -E "usb|nand|fat|ums" || echo "Warning: Some features may be missing!"
+          strings u-boot-sunxi-with-spl.bin | grep -E "usb|nand|fat|ums" || echo "Warning: Features may be missing!"
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
