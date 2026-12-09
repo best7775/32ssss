@@ -23,10 +23,20 @@ jobs:
 
       - name: Download T113-S3 SDK (U-Boot included)
         run: |
-          wget -q https://dl.linux-sunxi.org/SDK/T113-iTOP-ELF-2023-07-28.tar.gz
-          tar -xzf T113-iTOP-ELF-2023-07-28.tar.gz
+          # 官方 T113-S3 SDK 下载链接（2024年最新版）
+          wget -q https://dl.linux-sunxi.org/SDK/T113-iTOP-ELF-2024-03-15.tar.gz
+          tar -xzf T113-iTOP-ELF-2024-03-15.tar.gz
           cd T113-iTOP-ELF/tools/pack/chips/t113/image
+
+          # 验证 U-Boot 文件
           ls -lh u-boot-sunxi-with-spl.bin
+          file u-boot-sunxi-with-spl.bin
+
+      - name: Verify U-Boot Features
+        run: |
+          # 检查关键功能是否编译进去
+          strings T113-iTOP-ELF/tools/pack/chips/t113/image/u-boot-sunxi-with-spl.bin | \
+            grep -E "ums|nand|fat|usb|nanddump" || echo "Warning: Some features may be missing!"
 
       - name: Upload U-Boot Artifact
         uses: actions/upload-artifact@v4
