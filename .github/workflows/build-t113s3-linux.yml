@@ -23,17 +23,17 @@ jobs:
             gcc-arm-linux-gnueabihf u-boot-tools \
             device-tree-compiler wget git python3
 
-      - name: Checkout U-Boot (linux-sunxi)
+      - name: Checkout U-Boot (Tina-Linux)
         uses: actions/checkout@v4
         with:
-          repository: linux-sunxi/u-boot
-          ref: sunxi/master  # 或尝试 `v2024.04` 等稳定版
+          repository: Tina-Linux/u-boot
+          ref: tina  # 或 `t113`/`v2023.10`
           path: uboot
 
       - name: Configure U-Boot for T113-S3
         working-directory: uboot
         run: |
-          # 使用 T113-S3 默认配置（或自定义）
+          # 使用 T113-S3 默认配置
           make t113_s3_defconfig || make CROSS_COMPILE=${{ env.CROSS_COMPILE }} t113_s3_defconfig
           # 启用关键功能
           ./scripts/config --enable CMD_USB
