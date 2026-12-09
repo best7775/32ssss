@@ -23,11 +23,11 @@ jobs:
             gcc-arm-linux-gnueabihf u-boot-tools \
             device-tree-compiler wget git python3
 
-      - name: Checkout U-Boot (Tina-Linux)
+      - name: Checkout U-Boot (T113-S3 社区分支)
         uses: actions/checkout@v4
         with:
-          repository: Tina-Linux/u-boot
-          ref: tina  # 或 `t113`/`v2023.10`
+          repository: jaganath-sunxi/u-boot
+          ref: t113-s3  # 或 `main`/`master`
           path: uboot
 
       - name: Configure U-Boot for T113-S3
